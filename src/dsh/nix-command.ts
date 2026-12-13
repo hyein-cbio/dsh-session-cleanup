@@ -36,17 +36,25 @@ function notifyHost(
   toast?.show(text, { ...(color ? { color } : {}), timeoutMs: 6000 });
 }
 
+function rootDispose(ctx: DshHostContext): (() => Promise<void>) | undefined {
+  // Cordis 4 throws on an uninjected context property. Quit must still exit.
+  try {
+    const host = ctx as DshHostContext & FiberHost;
+    const dispose = host.root?.fiber?.dispose;
+    if (typeof dispose !== "function") return undefined;
+    return async () => {
+      await dispose.call(host.root?.fiber);
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 async function quitHost(ctx: DshHostContext, hooks: DshNixHooks): Promise<void> {
   const exitProcess = hooks.exitProcess ?? ((code: number) => {
     process.exit(code);
   });
-  const host = ctx as DshHostContext & FiberHost;
-  const disposeRoot = hooks.disposeRoot
-    ?? (typeof host.root?.fiber?.dispose === "function"
-      ? async () => {
-          await host.root!.fiber!.dispose!();
-        }
-      : undefined);
+  const disposeRoot = hooks.disposeRoot ?? rootDispose(ctx);
 
   if (!disposeRoot) {
     exitProcess(0);

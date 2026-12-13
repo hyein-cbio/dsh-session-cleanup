@@ -191,3 +191,32 @@ test("DSH /nix quit deletes without creating and exits", async () => {
   assert.equal(exitCode, 0);
   assert.match(quit.text ?? "", /Exiting/);
 });
+
+test("DSH /nix quit exits when the host root is not injectable", async () => {
+  let exitCode: number | undefined;
+  const ctx = {
+    get(name: string) {
+      if (name === "userQuestions") {
+        return { ask: async () => ({ answers: [{ id: "confirm", selected: ["Delete and quit"] }] }) };
+      }
+      return undefined;
+    },
+  };
+  Object.defineProperty(ctx, "root", {
+    get() {
+      throw new Error('cannot get property "root" without inject');
+    },
+  });
+  const quit = await handleDshNixCommand(
+    ctx,
+    { rawInput: "quit", agent: { session: { id: oldId } } },
+    {
+      exitProcess: (code) => {
+        exitCode = code;
+      },
+    },
+  );
+  assert.equal(exitCode, 0);
+  assert.equal(quit.kind, "success");
+  assert.match(quit.text ?? "", /Exiting/);
+});
