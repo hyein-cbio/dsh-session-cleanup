@@ -4,6 +4,49 @@ This plugin needs both [DeepSeek Harness](https://github.com/deepseek-ai/deepsee
 
 The hosted run recorded below verifies macOS ARM64 Trash operations and Linux x86_64 permanent deletion for the pinned upstream pair. Earlier local and Linux-only results remain separate historical records.
 
+## Published pair on the current plugin (2026-12-16)
+
+GitHub Latest for dsh-TUI is `v0.21.3` (non-draft, non-prerelease, release `482820655`). On commit `6c1aaa8a280df5fa3b11d00245ea40f2767076a5`, `src/dsh-adapter/contract.ts` sets `UPSTREAM_VALIDATED_VERSION` to `0.3.0-rc.2`, which is also the greatest entry in `UPSTREAM_VALIDATED_VERSIONS` (alpha < beta < rc). npm semver `7.8.6` with `includePrerelease: true` says that version satisfies all 39 `@deepseek-ai/dsh-*` peer ranges at once (`primaryFailCount` 0). The greatest explicit-list version that also satisfies every harness peer range and has a published non-draft Harness release is `0.3.0-rc.2`. This run installed only that version. `0.3.0-rc.1` and `0.3.0-alpha.1` are older supported lines and were not installed. `0.2.0-rc.1` remains explicit and fails seven harness peers, so it is not installable.
+
+`dsh-v0.3.0-rc.3` (release `484466018`, commit `181d6850adc0aee018af2e4d66def7f42f23e3be`, published `2026-12-16T08:22:41Z`) is outside `UPSTREAM_VALIDATED_VERSIONS`, fails all 39 harness peer ranges, and is not pending work. `dsh-v0.2.3-alpha.1` through `dsh-v0.2.3-alpha.4`, plus `dsh-v0.2.2-alpha.2` and `dsh-v0.2.2-alpha.3`, stay outside that set for the same reason. pnpm workspace overrides pin `0.3.0-rc.2` for the dev tree and say that file is never consulted by consumer installs. `@deepseek-ai/cordis` and `@deepseek-ai/schemastery` are not the harness version line. Harness `engines.node` for this line is `^24.22.3 || >=26.13.1`.
+
+The comparison baseline is merged PR #13: dsh-TUI `3c94e1d92ef5f10190d27b93fb4bd2dc6665e811` with Harness `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`, plugin sources on main `c0296afb867e33bd3eed470e75cb248b8af9092c`. This is the first verification of the pair `v0.21.3` names. It is not a pairing of two unrelated latest releases.
+
+| Cell | Harness | dsh-TUI | Result |
+| --- | --- | --- | --- |
+| Line named by published dsh-TUI `v0.21.3` | `0.3.0-rc.2`, tag `dsh-v0.3.0-rc.2` | `0.21.3`, tag `v0.21.3` | **VERIFIED** on Linux |
+
+Node `v24.24.0`. Kernel `Linux 6.12.115+ x86_64`. Package version stays `0.3.1`. macOS Trash was not tested. This cell stays outside the CI matrix. Select it with `DSH_COMPAT_PAIR=released-024`.
+
+### Release identity
+
+- Harness: `deepseek-ai/deepseek-harness`, release `481315186`, tag `dsh-v0.3.0-rc.2`, commit `3c8592f5417a5cb74e52832ac656260f3a3b58ee` (lightweight tag), published `2026-12-14T08:36:36Z`, https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2. Source manifests `@deepseek-ai/dsh` and `@deepseek-ai/dsh-root` are `0.3.0-rc.2`. Checkout HEAD matched. `dsh --version` printed `0.3.0-rc.2` from `apps/cli/lib/bin.js`.
+- dsh-TUI: `ccch1mneyyy/dsh-TUI`, release `482820655`, tag `v0.21.3`, annotated tag object `2055c97fedacfa7c09af2c26e29dcea9bf46a96a`, commit `6c1aaa8a280df5fa3b11d00245ea40f2767076a5`, published `2026-12-15T07:22:04Z`, https://github.com/ccch1mneyyy/dsh-TUI/releases/tag/v0.21.3. Manifest `@deepseek-harness-tui/dsh-tui` is `0.21.3`. Checkout HEAD matched. Submodule `vendor/dsh-std` is `614dfa1ac168db79fcf4577cf0ebb34e2e3b944b`.
+
+Release lists: dsh-TUI 45 published (43 stable, 2 prerelease), 0 drafts, page 2 empty. Harness 49 published, all prereleases, 0 drafts, page 2 empty. `/releases/latest` was used only for dsh-TUI.
+
+Both were built from those commits. Harness used `pnpm install --frozen-lockfile` (pnpm `11.28.5`, Node `v24.24.0`), `node --import tsx/esm native/system/scripts/build.ts --host-addon-only`, `node --import tsx/esm scripts/compile-referenced-projects.ts host-libraries`, and the `@deepseek-ai/dsh-typert-registry` / `@deepseek-ai/dsh-api-gateway` bundles. The TUI lockfile install (pnpm `11.21.0`, hoisted) was then relinked: 277 `@deepseek-ai/*` packages whose versions match the harness workspace now resolve into that checkout, including `cordis` and `schemastery`. Left on their own lines: `@deepseek-ai/dsh-invariants@0.1.1-rc.2`, `@deepseek-ai/dsh-session-persistence-sqlite@0.1.1-rc.2` (the workspace copy is `0.3.0-rc.2`), and the LibreOffice kit packages. The TUI was compiled against those links. Profile dependencies are `file:` tarballs of that pack and this plugin (`0.3.1`). The profile's `node_modules` has no `@deepseek-ai` directory.
+
+A startup resolve trace recorded 190 distinct `@deepseek-ai/*`, `@deepseek-harness-tui/*`, and `dsh-session-cleanup` specifiers. Every `@deepseek-ai/*` specifier resolved under `/tmp/compat-src/harness`, including `@deepseek-ai/dsh-session-store` (`packages/core/session-store/lib/index.js`), `@deepseek-ai/dsh-session-persistence` (`packages/session/session-persistence/lib/index.js`), and `@deepseek-ai/dsh-workspace` (`packages/workspace/workspace/lib/index.js`). The loaded plugin was `dsh-session-cleanup/lib/dsh-entry.js` and the loaded TUI was `@deepseek-harness-tui/dsh-tui` under the profile `file:` install. No traced `@deepseek-ai/*` specifier resolved outside the Harness checkout. The live host cmdline was Node `v24.24.0` plus `apps/cli/lib/bin.js` from the harness checkout, and `/proc/<pid>/maps` showed that checkout's `native/system/packages/linux-x64/bin/glibc/system.node`.
+
+### Upstream change map
+
+Baseline SHAs are TUI `3c94e1d92ef5f10190d27b93fb4bd2dc6665e811` and Harness `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87`.
+
+| Change | Plugin effect | Coverage |
+| --- | --- | --- |
+| `app-boot` `loadProfileDirectory` runs `migrateCuaBundle` so a retired `dsh-cua-bundle` becomes the built-in `ui-cua` setting. `packages/boot/app-boot/src/profile.ts` and new `migrate-cua.ts`. | Profile boot still mounts this plugin. Session services are unchanged. | Existing live boot, `/nix help`, and early/late Cordis lifecycle, including foreign-owner refusal. Reused. Passed. |
+| Session store, session, JSONL persistence, workspace, user-questions, and plugin-manager sources are unchanged. Projection `index.ts` files change a comment only. | Deletion still flushes, removes the directory, then clears projection cache, pins, and archives. | Existing live assertions: adoption before `rmSync`, projection cache, pins, archives, control session, quit, and restart. Reused. Passed. |
+| `ChannelUi.newSession()` stays `(): Promise<boolean>`. `src/dsh-adapter/channel/core/session-switch.ts` is unchanged. | `/nix` still switches through the real scene before deleting. | Existing live switch, usable-session, and quit assertions. Reused. Passed. |
+| `fresh-agent.ts` also holds `team/mode`, `agent-preset/selected`, and `subagent/model-selection-policy` out of JSONL until further activity. Fork/rewind replay adds `team/mode` and does not replay the preset or retired subagent policy. | `/nix` does not fork. A new session still becomes durable when the user acts, and the old directory is what gets deleted. | Existing `/new`, rename-until-log, adoption-before-`rmSync`, quit, and restart assertions. Reused. Passed. |
+| `/copy` description and `/model` badge text change. | Not on the `/nix` path. | No new assertion. |
+
+`test_released_024_pair_checks_published_sources` refuses the previous published TUI commit `3c94e1d9` and Harness commit `bb6cdc38` when `DSH_COMPAT_PAIR=released-024` is selected. No production source change was required. Linux deletion was `rmSync`. macOS Trash was not exercised. The refuse-without-delete branch remains the unit test `DSH /nix does not delete when the TUI refuses to switch`; this run had the switch scene.
+
+### Commands and counts
+
+`npm ci` exit 0. `npm run check` exit 0: 77 TypeScript tests, 71 Python tests, 0 failures. `npm pack --dry-run` exit 0, package `dsh-session-cleanup@0.3.1`. `node scripts/check-upstream-lifecycle.mjs` exit 0 (early and late, including foreign-owner refusal). `DSH_COMPAT_PAIR=released-024 python3 scripts/live-upstream-tui.py` exit 0: 32 passed, 0 failed, 0 skipped. Host cmdline was Node `v24.24.0` plus `apps/cli/lib/bin.js`. The flock addon mapped to `native/system/packages/linux-x64/bin/glibc/system.node` in the Harness checkout. Profile dependencies were `file:` tarballs of the source-built TUI and this plugin. Linux deletion was `rmSync`. macOS Trash was not exercised.
+
 ## Published pair on the current plugin (2026-12-13)
 
 GitHub Latest for dsh-TUI is `v0.21.2` (non-draft, non-prerelease, release `480469843`). On commit `3c94e1d92ef5f10190d27b93fb4bd2dc6665e811`, `src/dsh-adapter/contract.ts` sets `UPSTREAM_VALIDATED_VERSION` to `0.3.0-rc.1`, which is also the greatest entry in `UPSTREAM_VALIDATED_VERSIONS` (alpha < beta < rc). npm semver `7.8.6` with `includePrerelease: true` says that version satisfies all 39 `@deepseek-ai/dsh-*` peer ranges at once (`primaryFailCount` 0). The greatest explicit-list version that also satisfies every harness peer range and has a published non-draft Harness release is `0.3.0-rc.1`. This run installed only that version. `0.3.0-alpha.1` is an older supported line and was not installed. `0.2.0-rc.1` remains explicit and fails seven harness peers, so it is not installable.
