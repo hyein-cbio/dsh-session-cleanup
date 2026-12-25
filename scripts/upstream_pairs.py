@@ -84,6 +84,15 @@ PAIRS = {
         "tui_ref": "6c1aaa8a280df5fa3b11d00245ea40f2767076a5",
         "tui_version": "0.21.3",
     },
+    # Published GitHub Latest v0.21.4 and the Harness line that commit names.
+    "released-025": {
+        "harness_repository": "deepseek-ai/deepseek-harness",
+        "harness_ref": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+        "harness_version": "0.3.0-rc.5",
+        "tui_repository": "ccch1mneyyy/dsh-TUI",
+        "tui_ref": "e6502f69d8f4fcccd2775c00c8f7ad07b76313e8",
+        "tui_version": "0.21.4",
+    },
 }
 
 
