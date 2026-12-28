@@ -237,10 +237,34 @@ def workspace() -> dict:
     return json.loads(WORKSPACE.read_text())
 
 
+def workspace_directory(record: dict, tables: dict) -> str:
+    """Return the workspace directory for v2 `path` records and v3 environments.
+
+    Harness 0.4 stores the main directory on the environment's first resource.
+    Older records still carry `path`. Matching stays limited to the disposable cwd.
+    """
+    path = record.get("path")
+    if isinstance(path, str) and path:
+        return path
+    env_id = record.get("defaultEnvironmentId")
+    environments = tables.get("environments") or {}
+    environment = environments.get(env_id) if isinstance(env_id, str) else None
+    if not isinstance(environment, dict):
+        return ""
+    resources = environment.get("resources") or []
+    if not resources or not isinstance(resources[0], dict):
+        return ""
+    resource_path = resources[0].get("path")
+    return resource_path if isinstance(resource_path, str) else ""
+
+
 def profile_ids() -> list[str]:
     ids: list[str] = []
-    for record in workspace()["tables"]["workspaces"].values():
-        if os.path.realpath(record.get("path", "")) == os.path.realpath(CWD):
+    data = workspace()
+    tables = data.get("tables") or {}
+    for record in (tables.get("workspaces") or {}).values():
+        directory = workspace_directory(record, tables)
+        if directory and os.path.realpath(directory) == os.path.realpath(CWD):
             ids.extend(record.get("sessionIds") or [])
     return ids
 
