@@ -344,6 +344,57 @@ class DriverTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 released.validate_sources(released.Report())
 
+    def test_profile_ids_reads_v3_environment_directories(self):
+        other = self.home / "other"
+        other.mkdir()
+        self.workspace.write_text(json.dumps({
+            "tables": {
+                "workspaces": {
+                    "current": {"defaultEnvironmentId": "env-current", "sessionIds": ["keep", "doomed"]},
+                    "other": {"defaultEnvironmentId": "env-other", "sessionIds": ["elsewhere"]},
+                    "legacy": {"path": str(self.cwd), "sessionIds": ["legacy"]},
+                },
+                "environments": {
+                    "env-current": {"resources": [{"kind": "dir", "path": str(self.cwd)}]},
+                    "env-other": {"resources": [{"kind": "dir", "path": str(other)}]},
+                },
+            }
+        }))
+        self.assertEqual(driver.profile_ids(), ["keep", "doomed", "legacy"])
+
+    def test_released_026_pair_checks_published_sources(self):
+        published = "e16ced9341547e0b86fc311a2f73187ca36cafe6"
+        previous_tui = "e6502f69d8f4fcccd2775c00c8f7ad07b76313e8"
+        previous_harness = "42235f1263a2e7bd2e07617d27f498dcbb77a261"
+        with patch.dict(os.environ, {
+            "DSH_COMPAT_PAIR": "released-026",
+            "DSH_COMPAT_LOG": str(self.home / "pair-logs"),
+            "DSH_COMPAT_BIN": str(self.harness / "apps/cli/lib/bin.js"),
+            "DSH_COMPAT_HOME": str(self.home), "DSH_COMPAT_CWD": str(self.cwd),
+            "DSH_COMPAT_HARNESS_ROOT": str(self.harness), "DSH_COMPAT_TUI_ROOT": str(self.tui),
+        }):
+            spec = importlib.util.spec_from_file_location("released_026_driver", ROOT / "scripts/live-upstream-tui.py")
+            released = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(released)
+        self.assertEqual(released.EXPECTED_HARNESS_HEAD, "a27af8b2726eccfcbdbffc1c79b5100248bb81bc")
+        self.assertEqual(released.EXPECTED_TUI_HEAD, published)
+        heads = {str(self.harness): released.EXPECTED_HARNESS_HEAD, str(self.tui): published}
+        with patch.object(released, "git_head", side_effect=lambda root: heads[root]):
+            with self.assertRaises(SystemExit):
+                released.validate_sources(released.Report())
+            (self.harness / "apps/cli/package.json").write_text('{"name":"@deepseek-ai/dsh","version":"0.4.0-rc.1"}')
+            (self.tui / "package.json").write_text('{"name":"@deepseek-harness-tui/dsh-tui","version":"0.22.1"}')
+            report = released.Report()
+            released.validate_sources(report)
+            self.assertTrue(all(row["ok"] for row in report.rows))
+            heads[str(self.tui)] = previous_tui
+            with self.assertRaises(SystemExit):
+                released.validate_sources(released.Report())
+            heads[str(self.tui)] = published
+            heads[str(self.harness)] = previous_harness
+            with self.assertRaises(SystemExit):
+                released.validate_sources(released.Report())
+
     def test_released_025_pair_checks_published_sources(self):
         published = "e6502f69d8f4fcccd2775c00c8f7ad07b76313e8"
         previous_tui = "6c1aaa8a280df5fa3b11d00245ea40f2767076a5"
@@ -463,7 +514,7 @@ class DriverTests(unittest.TestCase):
         host.key.assert_called_once_with(b"\r")
         self.assertTrue(self.report.rows[-1]["ok"])
 
-    def run_delete(self, *, publish_first=True, fail=False, retry=False, other_workspace=False, operation="rmSync"):
+    def run_delete(self, *, publish_first=True, fail=False, retry=False, other_workspace=False, operation="rmSync", workspace_v3=False):
         node = os.environ.get("DSH_COMPAT_NODE") or shutil.which("node")
         self.assertTrue(node, "Node is required to exercise the real deletion observer")
         target = self.home / "sessions/project/doomed"
@@ -476,12 +527,22 @@ class DriverTests(unittest.TestCase):
                "DSH_COMPAT_DELETE_TARGETS": json.dumps([str(target)]),
                "DSH_COMPAT_DELETE_TRACE": str(trace),
                "DSH_COMPAT_DELETE_WORKSPACE": str(self.workspace)}
-        data = {"tables": {"workspaces": {"current": {"path": str(self.cwd), "sessionIds": ["doomed"]}}}}
+        if workspace_v3:
+            data = {"tables": {
+                "workspaces": {"current": {"defaultEnvironmentId": "env-current", "sessionIds": ["doomed"]}},
+                "environments": {"env-current": {"resources": [{"kind": "dir", "path": str(self.cwd)}]}},
+            }}
+        else:
+            data = {"tables": {"workspaces": {"current": {"path": str(self.cwd), "sessionIds": ["doomed"]}}}}
         self.workspace.write_text(json.dumps(data))
         data["tables"]["workspaces"]["current"]["sessionIds"].append("adopted")
         if other_workspace:
             data["tables"]["workspaces"]["current"]["sessionIds"] = ["doomed"]
-            data["tables"]["workspaces"]["other"] = {"path": str(self.home), "sessionIds": ["adopted"]}
+            if workspace_v3:
+                data["tables"]["workspaces"]["other"] = {"defaultEnvironmentId": "env-other", "sessionIds": ["adopted"]}
+                data["tables"]["environments"]["env-other"] = {"resources": [{"kind": "dir", "path": str(self.home)}]}
+            else:
+                data["tables"]["workspaces"]["other"] = {"path": str(self.home), "sessionIds": ["adopted"]}
         publish = f"writeFileSync({json.dumps(str(self.workspace))}, {json.dumps(json.dumps(data))});"
         delete = f"rmSync({json.dumps(str(target))}, {{recursive: {str(not fail).lower()}}});"
         if retry:
@@ -521,6 +582,12 @@ class DriverTests(unittest.TestCase):
         target, events = self.run_delete()
         self.assertFalse(target.exists())
         self.assertEqual(len(events), 2)  # Unrelated deletions were not recorded.
+        self.assertTrue(driver.deletion_order_ok(events, [target], "adopted"))
+
+    def test_v3_workspace_environment_records_switch_order(self):
+        target, events = self.run_delete(workspace_v3=True)
+        self.assertFalse(target.exists())
+        self.assertEqual(len(events), 2)
         self.assertTrue(driver.deletion_order_ok(events, [target], "adopted"))
 
     def test_real_trash_rename_is_observed(self):

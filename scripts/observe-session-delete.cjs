@@ -11,11 +11,26 @@ const childProcess = require("node:child_process");
 const originalSpawn = childProcess.spawn;
 const trashCommands = new Set(["trash", "trash-put", "gio", "kioclient5", "kioclient", "osascript"]);
 
+function workspaceDirectory(row, tables) {
+  // Harness 0.3 records store `path`. Harness 0.4 stores the main directory on
+  // the environment's first resource. Keep the cwd match either way.
+  if (typeof row.path === "string" && row.path) return row.path;
+  const environments = tables.environments || {};
+  const environment = typeof row.defaultEnvironmentId === "string"
+    ? environments[row.defaultEnvironmentId]
+    : undefined;
+  const resources = environment && Array.isArray(environment.resources) ? environment.resources : [];
+  const first = resources[0];
+  return first && typeof first.path === "string" ? first.path : "";
+}
+
 function record(event, target, operation) {
   const data = JSON.parse(fs.readFileSync(workspace, "utf8"));
+  const tables = data.tables || {};
   const ids = [];
-  for (const row of Object.values(data.tables.workspaces)) {
-    if (typeof row.path === "string" && fs.existsSync(row.path) && fs.realpathSync(row.path) === cwd) {
+  for (const row of Object.values(tables.workspaces || {})) {
+    const directory = workspaceDirectory(row, tables);
+    if (directory && fs.existsSync(directory) && fs.realpathSync(directory) === cwd) {
       ids.push(...(row.sessionIds || []));
     }
   }
