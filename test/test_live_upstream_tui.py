@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.dict(os.environ, {
+    "DSH_COMPAT_MAC_AUDIT": "0",
     "DSH_COMPAT_PAIR": "validated",
     "DSH_COMPAT_BIN": "/unused/bin.js",
     "DSH_COMPAT_HOME": "/unused/home",
@@ -57,6 +58,55 @@ class DriverTests(unittest.TestCase):
         self.git.start()
         self.addCleanup(self.git.stop)
         self.report = driver.Report()
+
+    def test_blocked_receipt_stops_without_false_pass(self):
+        events = [{"event": "after-delete", "operation": "renameSync", "exists": False}]
+        with patch.object(driver.trash_audit, "receipt", return_value=("BLOCKED", "privacy")):
+            with self.assertRaises(SystemExit) as stopped:
+                driver.audit_move(self.report, "quit", {}, [], events)
+        self.assertEqual(stopped.exception.code, 2)
+        data = json.loads((driver.LOG / "live-full.json").read_text())
+        self.assertEqual((data["failed"], data["skipped"]), (0, 1))
+        self.assertEqual(data["assertions"][-1]["status"], "BLOCKED")
+
+    def test_quit_rejects_permanent_delete_even_with_receipt(self):
+        events = [{"event": "after-delete", "operation": "rmSync", "exists": False}]
+        with self.assertRaises(SystemExit) as stopped:
+            driver.audit_move(self.report, "quit", {}, [], events)
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(self.report.rows[-1]["name"], "quit-providers")
+
+    def test_persisted_cancel_and_denial_sequence(self):
+        sessions = self.home / "sessions"
+        target = sessions / "project" / "old"
+        target.mkdir(parents=True)
+        (target / "log.jsonl").write_text("history")
+        (self.proj / "old.json").write_text("{}")
+        trace = self.home / "deny.jsonl"
+        row = {"path": str(self.cwd), "sessionIds": ["old"]}
+        data = {"global": {"pinnedSessionIds": ["old"], "archivedSessionIds": ["old"]},
+                "tables": {"workspaces": {"here": row}}}
+        self.workspace.write_text(json.dumps(data))
+        host = Mock()
+        host.text.return_value = "Delete this session and start a new one?"
+        host.seen.return_value = False
+        host.wait_exit.return_value = 0
+
+        def publish(line):
+            if line == "previous session could not be deleted":
+                row["sessionIds"].append("new")
+                self.workspace.write_text(json.dumps(data))
+                trace.write_text("".join(json.dumps({"event": event, "operation": "renameSync",
+                    "exists": True, "target": str(target), "ids": row["sessionIds"]}) + "\n"
+                    for event in ("before-delete", "after-delete")))
+
+        host.wait.side_effect = lambda line, timeout: publish(line) or True
+        with patch.multiple(driver, DENY_TRACE=trace, SESSIONS=sessions), patch.object(
+                driver, "Tui", return_value=host) as launch:
+            driver.audit_denial(self.report, "old", [target])
+        launch.assert_called_once_with(["--resume", "old"], observe_deletions=[target], deny=True)
+        self.assertEqual(self.report.rows[-1]["name"], "deny-preserved")
+        host.close.assert_called_once()
 
     def test_log_digest_ignores_transient_publication_files(self):
         sessions = self.home / "sessions"

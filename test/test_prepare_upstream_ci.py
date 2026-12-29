@@ -37,6 +37,7 @@ class PrepareTests(unittest.TestCase):
             "GITHUB_ENV": str(self.github_env), "TEST_SECRET": "do-not-inherit",
         })
         self.env.start()
+        os.environ.pop("DSH_COMPAT_ENV_FILE", None)
         self.addCleanup(self.env.stop)
         self.commands = []
         self.bad_head = False

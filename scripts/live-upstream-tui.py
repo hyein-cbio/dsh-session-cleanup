@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import trash_audit
 from pty_screen import Screen
 from upstream_pairs import selected_pair
 
@@ -44,6 +45,9 @@ HARNESS = os.environ.get("DSH_COMPAT_HARNESS_ROOT", "")
 TUI_ROOT = os.environ.get("DSH_COMPAT_TUI_ROOT", "")
 EXPECTED_HARNESS_HEAD = UPSTREAM_PAIR["harness_ref"]
 EXPECTED_TUI_HEAD = UPSTREAM_PAIR["tui_ref"]
+MAC_AUDIT = os.environ.get("DSH_COMPAT_MAC_AUDIT") == "1"
+QUIT_TARGETS = LOG / "quit-targets.json"
+DENY_TRACE = LOG / "deny.jsonl"
 DELETE_TRACE = LOG / "switch-deletions.jsonl"
 DELETE_OBSERVER = Path(__file__).with_name("observe-session-delete.cjs").resolve()
 ROWS, COLS = 42, 120
@@ -61,7 +65,7 @@ def sandbox_ok(path: str) -> bool:
 
 
 class Tui:
-    def __init__(self, args: list[str], *, observe_deletions: list[Path] | None = None) -> None:
+    def __init__(self, args: list[str], *, observe_deletions: list[Path] | None = None, deny: bool = False) -> None:
         self.master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         self.pid = os.fork()
@@ -96,9 +100,11 @@ class Tui:
                 })
                 node_args: list[str] = []
                 if observe_deletions:
+                    env["DSH_COMPAT_INJECT_DENIAL"] = "1" if deny else "0"
+                    env["DSH_COMPAT_QUIT_TARGETS"] = str(QUIT_TARGETS) if MAC_AUDIT and not deny else ""
                     env.update({
                         "DSH_COMPAT_DELETE_TARGETS": json.dumps([str(p.resolve()) for p in observe_deletions]),
-                        "DSH_COMPAT_DELETE_TRACE": str(DELETE_TRACE.resolve()),
+                        "DSH_COMPAT_DELETE_TRACE": str((DENY_TRACE if deny else DELETE_TRACE).resolve()),
                         "DSH_COMPAT_DELETE_WORKSPACE": str(WORKSPACE.resolve()),
                     })
                     node_args = ["--require", str(DELETE_OBSERVER)]
@@ -346,14 +352,20 @@ class Report:
             self.flush()
             raise SystemExit(1)
 
+    def blocked(self, name: str, detail: str) -> None:
+        self.rows.append({"name": name, "ok": None, "detail": detail, "status": "BLOCKED"})
+        print(f"[BLOCKED] {name}: {detail}", flush=True)
+        self.flush()
+        raise SystemExit(2)
+
     def flush(self) -> None:
         LOG.mkdir(parents=True, exist_ok=True)
         passed = sum(1 for row in self.rows if row["ok"])
-        failed = sum(1 for row in self.rows if not row["ok"])
+        failed = sum(1 for row in self.rows if row["ok"] is False)
         payload = {
             "passed": passed,
             "failed": failed,
-            "skipped": 0,
+            "skipped": sum(1 for row in self.rows if row["ok"] is None),
             "notes": self.notes,
             "provenance": self.provenance,
             "assertions": self.rows,
@@ -409,7 +421,7 @@ def confirm_switch(tui: Tui, report: Report, doomed: str, targets: list[Path]) -
     tui.key(b"\r")
 
 
-def deletion_order_ok(events: list[dict], targets: list[Path], adopted: str) -> bool:
+def deletion_order_ok(events: list[dict], targets: list[Path], adopted: str | None) -> bool:
     # Inspect durable boundary events; no polling thread has to see a transient overlap.
     if not targets:
         return False
@@ -421,7 +433,8 @@ def deletion_order_ok(events: list[dict], targets: list[Path], adopted: str) -> 
         # Every attempt must follow adoption; the final attempt must remove it.
         for before, after in zip(matching[::2], matching[1::2]):
             if not (before.get("event") == "before-delete" and before.get("exists") is True
-                    and adopted in before.get("ids", [])
+                    and (adopted is None or adopted in before.get("ids", []))
+                    and before.get("operation") == after.get("operation")
                     and after.get("event") == "after-delete" and isinstance(after.get("exists"), bool)):
                 return False
         if matching[-1]["exists"]:
@@ -475,8 +488,85 @@ def validate_profile(report: Report) -> None:
     )
 
 
+def audit_move(report: Report, stage: str, before: dict, roots: list[Path], events: list[dict]) -> None:
+    operations = [event["operation"] for event in events
+                  if event["event"] == "after-delete" and not event["exists"]]
+    report.add(stage + "-providers", bool(operations) and all(
+        event["operation"] != "rmSync" for event in events), json.dumps(operations))
+    report.provenance[stage + "Sources"] = {str(p): key for p, key in before.items()}
+    status, detail = trash_audit.receipt(before, roots)
+    if status == "BLOCKED":
+        report.blocked(stage + "-trash-receipt", detail)
+    report.add(stage + "-trash-receipt", status == "PASS", detail)
+
+
+def audit_denial(report: Report, sid: str, targets: list[Path]) -> None:
+    # Reuse the persisted fixture. The normal switch subsequently reopens it
+    # without injection, so a mere success message cannot prove preservation.
+    report.add("deny-fixture", len(targets) == 1 and bool(log_digest(sid)), sid)
+    before = trash_audit.snapshot(targets)
+    DENY_TRACE.write_text("")
+    tui = Tui(["--resume", sid], observe_deletions=targets, deny=True)
+    try:
+        report.add("deny-resume", tui.wait_ready() and proj_has(sid), sid)
+        digest = log_digest(sid)
+        original_ids = set(profile_ids())
+        lists = global_lists()
+        report.add("deny-baseline", bool(digest) and sid in profile_ids()
+                   and sid in lists["pinned"] and sid in lists["archived"], str(digest))
+        for cancel in (True, False):
+            tui.type_line("/nix")
+            # wait() searches the whole transcript, including the cancelled dialog.
+            prompt = "Delete this session and start a new one?"
+            deadline = time.monotonic() + 10
+            while prompt not in tui.text() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            report.add("cancel-dialog" if cancel else "deny-dialog", prompt in tui.text(), sid)
+            if cancel:
+                tui.key(b"\x1b[B")
+            tui.key(b"\r")
+            if cancel:
+                report.add("cancel-persisted", tui.wait("/nix cancelled", 10)
+                           and not DENY_TRACE.read_text() and sid in profile_ids()
+                           and trash_audit.snapshot(targets) == before and log_digest(sid) == digest, sid)
+            else:
+                report.add("deny-warning", tui.wait("previous session could not be deleted", 30)
+                           and not tui.seen("Previous session deleted"), sid)
+        new_ids = set(profile_ids()) - original_ids
+        tui.type_line("/exit")
+        report.add("deny-exit", tui.wait_exit(15) == 0, sid)
+    finally:
+        tui.close()
+    events = [json.loads(line) for line in DENY_TRACE.read_text().splitlines()]
+    attempts = events[::2]
+    report.add("deny-injected", len(new_ids) == 1 and len(events) % 2 == 0
+               and any(e["operation"] == "renameSync" for e in attempts)
+               and all(e["operation"] != "rmSync" and e["exists"] and e["target"] == str(targets[0])
+                       for e in events)
+               and all(a["event"] == "before-delete" and b["event"] == "after-delete"
+                       and a["operation"] == b["operation"] and new_ids.issubset(a["ids"])
+                       for a, b in zip(attempts, events[1::2])), json.dumps(events))
+    lists = global_lists()
+    report.add("deny-preserved", sid in profile_ids() and proj_has(sid)
+               and sid in lists["pinned"] and sid in lists["archived"]
+               and trash_audit.snapshot(session_dirs(sid)) == before and log_digest(sid) == digest, sid)
+
+
 def main() -> None:
     report = Report()
+    if MAC_AUDIT:
+        import pwd
+        if not os.environ.get("DSH_COMPAT_PAIR"):
+            raise SystemExit("select an explicit pinned upstream pair")
+        if sys.platform != "darwin" or platform.machine() != "arm64" or os.getuid() == 0:
+            raise SystemExit("expected unprivileged Darwin arm64 VM")
+        try:
+            roots = trash_audit.vm_roots(HOME, Path(pwd.getpwuid(os.getuid()).pw_dir))
+        except OSError as exc:
+            report.blocked("vm-roots", str(exc))
+        if LOG.resolve() != Path(HOME).parent / "log" or any(
+                path.exists() or path.is_symlink() for path in (QUIT_TARGETS, DELETE_TRACE, DENY_TRACE)):
+            raise SystemExit("refuse unsafe or stale audit log directory")
     validate_sources(report)
     report.provenance.update({
         "node": subprocess.check_output([CLI, "-v"], text=True).strip(),
@@ -486,8 +576,19 @@ def main() -> None:
     if not sandbox_ok(str(DSH)) or not sandbox_ok(CWD):
         raise SystemExit("sandbox paths are not under HOME")
     validate_profile(report)
-    (Path(HOME) / ".Trash").mkdir(parents=True, exist_ok=True)
+    try:
+        (Path(HOME) / ".Trash").mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if MAC_AUDIT:
+            report.blocked("sandbox-trash", str(exc))
+        raise
     initialize_workspace(report)
+    if MAC_AUDIT:
+        tables = workspace()["tables"]
+        rows = [r for r in tables["workspaces"].values()
+                if workspace_directory(r, tables)
+                and os.path.realpath(workspace_directory(r, tables)) == CWD]
+        report.add("workspace-v3", len(rows) == 1 and "path" not in rows[0], CWD)
     set_lists([], [])
 
     tui = Tui([])
@@ -607,6 +708,9 @@ def main() -> None:
     require_sandbox(delete_targets)
     report.add("switch-targets", bool(delete_targets), "doomed session directory exists before resume")
     LOG.mkdir(parents=True, exist_ok=True)
+    if MAC_AUDIT:
+        audit_denial(report, doomed, delete_targets)
+        preserved_digest = log_digest(doomed)
     DELETE_TRACE.write_text("")
     tui = Tui(["--resume", doomed], observe_deletions=delete_targets)
     adopted = ""
@@ -627,8 +731,11 @@ def main() -> None:
             tui.dump("switch-dialog-fail")
             report.add("switch-dialog", False, "confirmation missing on resume")
         report.add("switch-dialog", True, "confirmation open for doomed session")
+        if MAC_AUDIT:
+            report.add("deny-reopened", log_digest(doomed) == preserved_digest and doomed in pre_ids, doomed)
+            switch_before = trash_audit.snapshot(delete_targets)
         confirm_switch(tui, report, doomed, session_dirs(doomed) + session_dirs(control))
-        if not tui.wait("Previous session deleted", 15):
+        if not tui.wait("Previous session deleted", 45 if MAC_AUDIT else 15):
             tui.dump("switch-fail")
             report.add("switch", False, "deletion summary missing")
 
@@ -642,6 +749,8 @@ def main() -> None:
         if sys.platform == "darwin":
             report.add("switch-trash", all(event.get("operation") != "rmSync" for event in events),
                        "macOS used Trash operations, not permanent removal")
+        if MAC_AUDIT:
+            audit_move(report, "switch", switch_before, roots, events)
         if session_dirs(doomed):
             report.add("switch-dir", False, "doomed directory still present")
         if not session_dirs(control) or log_digest(control) != control_digest:
@@ -666,6 +775,20 @@ def main() -> None:
             report.add("usable", False, "adopted session did not render /nix help")
         report.add("usable", True, "adopted session accepted /nix help")
 
+        if MAC_AUDIT:
+            # A fresh session need not have an on-disk log until its first edit.
+            tui.type_line("/rename quit-drop")
+            report.add("quit-rename", tui.wait('Renamed to "quit-drop"', 10), adopted)
+            deadline = time.monotonic() + 8
+            while not log_files(adopted) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            quit_targets = session_dirs(adopted)
+            require_sandbox(quit_targets)
+            report.add("quit-fixture", bool(log_digest(adopted)) and bool(quit_targets), adopted)
+            quit_before = trash_audit.snapshot(quit_targets)
+            pending = QUIT_TARGETS.with_suffix(".tmp")
+            pending.write_text(json.dumps([str(p) for p in quit_targets]))
+            pending.replace(QUIT_TARGETS)
         tui.type_line("/nix quit")
         if not tui.wait("Delete the current session?", 10):
             tui.dump("quit-dialog-fail")
@@ -673,7 +796,7 @@ def main() -> None:
         report.add("quit-dialog", True, "quit confirmation open")
         require_sandbox(session_dirs(adopted) + session_dirs(control))
         tui.key(b"\r")
-        code = tui.wait_exit(20)
+        code = tui.wait_exit(45 if MAC_AUDIT else 20)
         if code != 0:
             tui.dump("quit-fail")
             report.add("quit", False, f"exit={code} raw={tui.raw_text()[-800:]}")
@@ -684,6 +807,12 @@ def main() -> None:
         else:
             tui.close()
 
+    if MAC_AUDIT:
+        complete = [json.loads(line) for line in DELETE_TRACE.read_text().splitlines()]
+        quit_events = complete[len(events):]
+        report.add("quit-order", complete[:len(events)] == events
+                   and deletion_order_ok(quit_events, quit_targets, None), json.dumps(quit_events))
+        audit_move(report, "quit", quit_before, roots, quit_events)
     if session_dirs(adopted):
         report.add("quit-adopted-dir", False, "adopted directory remains after quit")
     if adopted in profile_ids() or doomed in profile_ids():
@@ -709,6 +838,11 @@ def main() -> None:
             report.add("restart-dirs", False, "deleted session directory came back")
         if not session_dirs(control) or log_digest(control) != control_digest:
             report.add("restart-control", False, "control session changed across restart")
+        if MAC_AUDIT:
+            lists = global_lists()
+            report.add("restart-accounting", control in lists["pinned"] and all(
+                sid not in lists["pinned"] + lists["archived"] and not proj_has(sid)
+                for sid in (doomed, adopted)), json.dumps(lists))
         report.add("restart", True, f"deleted ids stay gone; control {control} remains")
         tui.type_line("/exit")
         code = tui.wait_exit(15)
