@@ -46,7 +46,7 @@ Baseline SHAs are TUI `e16ced9341547e0b86fc311a2f73187ca36cafe6` and Harness `a2
 
 ### Commands and counts
 
-`npm ci` exit 0. `npm run check` exit 0: 77 TypeScript tests, 90 Python tests, 0 failures. `npm pack --dry-run` exit 0, package `dsh-session-cleanup@0.3.1`. `node scripts/check-upstream-lifecycle.mjs` exit 0 (early and late, including foreign-owner refusal). `DSH_COMPAT_PAIR=released-027 python3 scripts/live-upstream-tui.py` exit 0: 32 passed, 0 failed, 0 skipped. Host cmdline was Node `v24.24.0` plus `apps/cli/lib/bin.js`. The flock addon mapped to `native/system/packages/linux-x64/bin/glibc/system.node` in the Harness checkout. Profile dependencies were `file:` tarballs of the source-built TUI and this plugin. Linux deletion was `rmSync`. macOS Trash was not exercised.
+Plugin and test-harness revision `09bee4e6295ce2d46cf78cd34000b3089d4941e4`. `npm ci` exit 0. `npm run check` exit 0: 77 TypeScript tests, 90 Python tests, 0 failures. `npm pack --dry-run` exit 0, package `dsh-session-cleanup@0.3.1`. `node scripts/check-upstream-lifecycle.mjs` exit 0 (early and late, including foreign-owner refusal). `DSH_COMPAT_PAIR=released-027 python3 scripts/live-upstream-tui.py` exit 0: 32 passed, 0 failed, 0 skipped. Host cmdline was Node `v24.24.0` plus `apps/cli/lib/bin.js`. The flock addon mapped to `native/system/packages/linux-x64/bin/glibc/system.node` in the Harness checkout. Profile dependencies were `file:` tarballs of the source-built TUI and this plugin. Linux deletion was `rmSync`. macOS Trash was not exercised.
 
 ## Published pair on the current plugin (2026-12-28)
 
