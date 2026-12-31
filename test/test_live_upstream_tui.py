@@ -412,6 +412,39 @@ class DriverTests(unittest.TestCase):
         }))
         self.assertEqual(driver.profile_ids(), ["keep", "doomed", "legacy"])
 
+    def test_released_027_pair_checks_published_sources(self):
+        published = "8f7445c0172632c2f727988e6b74df259e6bc64c"
+        previous_tui = "e16ced9341547e0b86fc311a2f73187ca36cafe6"
+        previous_harness = "a27af8b2726eccfcbdbffc1c79b5100248bb81bc"
+        with patch.dict(os.environ, {
+            "DSH_COMPAT_PAIR": "released-027",
+            "DSH_COMPAT_LOG": str(self.home / "pair-logs"),
+            "DSH_COMPAT_BIN": str(self.harness / "apps/cli/lib/bin.js"),
+            "DSH_COMPAT_HOME": str(self.home), "DSH_COMPAT_CWD": str(self.cwd),
+            "DSH_COMPAT_HARNESS_ROOT": str(self.harness), "DSH_COMPAT_TUI_ROOT": str(self.tui),
+        }):
+            spec = importlib.util.spec_from_file_location("released_027_driver", ROOT / "scripts/live-upstream-tui.py")
+            released = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(released)
+        self.assertEqual(released.EXPECTED_HARNESS_HEAD, "29eacede0b60be1d4943f53ab40854d55a207ffd")
+        self.assertEqual(released.EXPECTED_TUI_HEAD, published)
+        heads = {str(self.harness): released.EXPECTED_HARNESS_HEAD, str(self.tui): published}
+        with patch.object(released, "git_head", side_effect=lambda root: heads[root]):
+            with self.assertRaises(SystemExit):
+                released.validate_sources(released.Report())
+            (self.harness / "apps/cli/package.json").write_text('{"name":"@deepseek-ai/dsh","version":"0.4.0-rc.2"}')
+            (self.tui / "package.json").write_text('{"name":"@deepseek-harness-tui/dsh-tui","version":"0.22.2"}')
+            report = released.Report()
+            released.validate_sources(report)
+            self.assertTrue(all(row["ok"] for row in report.rows))
+            heads[str(self.tui)] = previous_tui
+            with self.assertRaises(SystemExit):
+                released.validate_sources(released.Report())
+            heads[str(self.tui)] = published
+            heads[str(self.harness)] = previous_harness
+            with self.assertRaises(SystemExit):
+                released.validate_sources(released.Report())
+
     def test_released_026_pair_checks_published_sources(self):
         published = "e16ced9341547e0b86fc311a2f73187ca36cafe6"
         previous_tui = "e6502f69d8f4fcccd2775c00c8f7ad07b76313e8"
